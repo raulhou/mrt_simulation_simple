@@ -1,0 +1,201 @@
+---
+title: "WCLS versus a mixed model in small micro randomised trials"
+subtitle: "A simple simulation"
+author: "Wenxuan Hou"
+date: "`r format(Sys.Date(), '%d %B %Y')`"
+output: html_document
+---
+
+
+**Question.** In a micro randomised trial with 15 to 50 people, which analysis estimates the effect of a prompt better: WCLS or a random intercept mixed model? "Better" means three things: small bias, 95% intervals that contain the true effect 95% of the time (coverage), and a high chance of detecting the effect (power).
+
+# Setup
+
+```{r setup, message = FALSE}
+#mixed models
+library(lme4)
+#WCLS
+library(MRTAnalysis) 
+library(dplyr)        
+library(ggplot2)      
+
+#this is the true effect we are comparing two models with
+true_effect <- 0.1    
+#trials per setting
+n_reps <- 500    
+#set the random seed  to 42
+seed <- 42
+```
+
+# The data
+
+For each person and each of 84 decision points (6 a day for 14 days):
+
+1. Each person has their own baseline wellbeing, b, drawn once.
+2. Negative affect X(t) is random, with mean 0.
+3. The person is available 70% of the time. Only then can a prompt be sent.
+4. When available, a prompt A(t) is sent with probability p. Scheme a: p is always 0.5. Scheme b: p is higher when wellbeing Y(t) is low, between 0.2 and 0.8.
+5. The next wellbeing is Y(t+1) = b + 0.3 Y(t) + A(t) (0.1 + 0.1 X(t)) + noise.
+6. In the threshold world only, Y(t+1) drops by an extra 1 whenever Y(t) is below 0. A straight line in Y(t) then describes the data wrongly.
+
+```{r simulate}
+simulate_trial <- function(n_people, scheme, world) {
+  #random intercept of each person
+  b <- rnorm(n_people, mean = 0, sd = 0.75)
+  #this is the first decision point
+  y <- b / 0.7 + rnorm(n_people)             
+  rows <- list()
+
+  for (t in 1:84) {
+    #negative effects at the moment
+    x <- rnorm(n_people)
+    #get random binary choices, 1 means avalible with 0.7 probability
+    avail <- rbinom(n_people, 1, 0.7)        
+
+    if (scheme == "a") {
+      #when the prob is always .5
+      p <- rep(0.5, n_people)               
+    } else {
+      #it is higher when wellbeing is low
+      p <- 0.2 + 0.6 * plogis(-y)            
+    }
+    #it gives unavalible people 0 chances of prompt
+    a <- avail * rbinom(n_people, 1, p) 
+    #wellbeing carry over to the next decision
+    carry <- 0.3 * y                        
+    if (world == "threshold") {
+      #(y < 0) is 1 below 0, else 0
+      carry <- carry - 1 * (y < 0)           
+    }
+    y_next <- b + carry + a * (true_effect + 0.1 * x) + rnorm(n_people)
+
+    rows[[t]] <- data.frame(id = 1:n_people, t = t, y_now = y, x = x,
+                            avail = avail, p = p, a = a, y_next = y_next)
+    #the next decision point starts here
+    y <- y_next                              
+  }
+  #stack all decision points
+  dat <- do.call(rbind, rows)
+  #sort the data points
+  dat <- dat[order(dat$id, dat$t), ]         
+  rownames(dat) <- NULL                      
+  dat
+}
+```
+
+## One trial, checked
+
+Look at one simulated trial before simulating thousands. Availability should be about 0.7, and at available moments the share of prompts should be close to the average intended probability.
+
+```{r check}
+set.seed(1)
+dat <- simulate_trial(n_people = 30, scheme = "b", world = "linear")
+head(dat)
+mean(dat$avail)
+mean(dat$a[dat$avail == 1])
+mean(dat$p[dat$avail == 1])
+```
+
+# Analysing one trial both ways
+
+The mixed model regresses Y(t+1) on Y(t), the prompt, negative affect and their interaction, with a random intercept per person. It uses every moment, with no prompt when unavailable. Its 95% interval is the estimate plus or minus 1.96 standard errors.
+
+WCLS uses only available moments and the real randomisation probability p. It centres the prompt at 0.5 and weights each moment to correct for p. Its interval comes from the package, which applies a small sample correction when N is 50 or fewer.
+
+For both, the estimate is the coefficient of the prompt at average negative affect, so the true value is 0.1.
+
+```{r analyse}
+one_rep <- function(n_people, scheme, world) {
+  dat <- simulate_trial(n_people, scheme, world)
+
+  #mixed model
+  #(1 | id) gives each person their own intercept
+  m <- lmer(y_next ~ y_now + a * x + (1 | id), data = dat)
+  m_tab <- coef(summary(m))                  
+  m_est <- m_tab["a", "Estimate"]
+  m_se  <- m_tab["a", "Std. Error"]
+
+  #WCLS
+  w <- wcls(data = dat, id = "id", outcome = "y_next", treatment = "a",
+            rand_prob = "p", moderator_formula = ~ x,
+            control_formula = ~ y_now + x, availability = "avail",
+            numerator_prob = 0.5, verbose = FALSE)
+  w_tab <- summary(w)$causal_excursion_effect  # row 1 is the prompt's effect
+
+  data.frame(n_people = n_people, scheme = scheme, world = world,
+             estimator = c("Mixed model", "WCLS"),
+             estimate = c(m_est, w_tab[1, "Estimate"]),
+             lower = c(m_est - 1.96 * m_se, w_tab[1, "95% LCL"]),
+             upper = c(m_est + 1.96 * m_se, w_tab[1, "95% UCL"]))
+}
+
+one_rep(n_people = 30, scheme = "b", world = "linear")
+```
+
+# The simulation
+
+Every combination of sample size, scheme and world is one setting: 3 × 2 × 2 = 12 settings, each with `r n_reps` trials. With 500 trials this takes 20 to 30 minutes. lme4 may occasionally print "Model failed to converge"; that concerns the variance of the random intercept, not the prompt's estimate.
+
+```{r simulation}
+settings <- expand.grid(n_people = c(15, 30, 50),
+                        scheme = c("a", "b"),
+                        world = c("linear", "threshold"),
+                        stringsAsFactors = FALSE)
+
+results <- list()
+for (k in 1:nrow(settings)) {
+  for (r in 1:n_reps) {
+    results[[length(results) + 1]] <- one_rep(settings$n_people[k],
+                                              settings$scheme[k],
+                                              settings$world[k])
+  }
+}
+results <- do.call(rbind, results)
+```
+
+# Results
+
+Bias is the average estimate minus the true effect. Coverage is the share of intervals containing the true effect. Power is the share of intervals that exclude 0.
+
+```{r summary}
+summary_table <- results %>%
+  group_by(world, scheme, n_people, estimator) %>%
+  summarise(bias = mean(estimate) - true_effect,
+            coverage = mean(lower <= true_effect & true_effect <= upper),
+            power = mean(lower > 0 | upper < 0),
+            .groups = "drop")
+
+knitr::kable(summary_table, digits = 3)
+```
+
+```{r bias_figure, fig.width = 8, fig.height = 5}
+ggplot(summary_table, aes(x = n_people, y = bias, colour = estimator)) +
+  geom_hline(yintercept = 0, linetype = "dashed") +
+  geom_point() +
+  geom_line() +
+  facet_grid(world ~ scheme, labeller = label_both) +
+  scale_x_continuous(breaks = c(15, 30, 50)) +
+  labs(x = "Number of participants (N)", y = "Bias", colour = NULL) +
+  theme_bw()
+```
+
+```{r coverage_figure, fig.width = 8, fig.height = 5}
+ggplot(summary_table, aes(x = n_people, y = coverage, colour = estimator)) +
+  geom_hline(yintercept = 0.95, linetype = "dashed") +
+  geom_point() +
+  geom_line() +
+  facet_grid(world ~ scheme, labeller = label_both) +
+  scale_x_continuous(breaks = c(15, 30, 50)) +
+  labs(x = "Number of participants (N)", y = "Coverage of the 95% interval",
+       colour = NULL) +
+  theme_bw()
+```
+
+With 500 trials, chance alone can move a true coverage of 95% anywhere between about 93% and 97%, so small differences mean nothing.
+
+
+# Software
+
+```{r software}
+sessionInfo()
+```
