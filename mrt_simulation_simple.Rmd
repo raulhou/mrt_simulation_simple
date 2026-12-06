@@ -22,10 +22,10 @@ library(ggplot2)
 #this is the true effect we are comparing two models with
 true_effect <- 0.1    
 #trials per setting
-n_reps <- 500    
+n_reps <- 5    
 #set the random seed  to 42
-set.seed(seed)
 seed <- 42
+set.seed(seed)
 ```
 
 # The data
@@ -89,7 +89,6 @@ simulate_trial <- function(n_people, scheme, world) {
 Look at one simulated trial before simulating thousands. Availability should be about 0.7, and at available moments the share of prompts should be close to the average intended probability.
 
 ```{r check}
-set.seed(1)
 dat <- simulate_trial(n_people = 30, scheme = "b", world = "linear")
 head(dat)
 mean(dat$avail)
