@@ -2,7 +2,7 @@ A small learning project comparing the WCLS estimator (MRTAnalysis) with a rando
 
 The code was written with an AI coding assistant; I have worked through every line.
 
-Current report in the repo was run with n_reps <- 5 due to time constrain. 
+The current report in the repo was run with n_reps <- 5 due to time constraints. 
 
 # Usage
 knit mrt_simulation_simple.Rmd in R.
