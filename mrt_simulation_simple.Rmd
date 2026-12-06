@@ -24,6 +24,7 @@ true_effect <- 0.1
 #trials per setting
 n_reps <- 500    
 #set the random seed  to 42
+set.seed(seed)
 seed <- 42
 ```
 
